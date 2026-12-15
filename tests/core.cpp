@@ -20,6 +20,7 @@ int main() {
     Mock m;
     CHECK(!s.transfer(m,0,4) && !s.transfer(m,5,4) && m.log.empty());
     CHECK(s.transfer(m,4,4) && s.transfer(m,1,4));
+    CHECK(!s.transfer(m,5,8)); // previous allocation still holds only four bytes
     s.drain(m);
     s.drain(m);
     CHECK(m.log=="adsurwdsurw" && s.copies==2);

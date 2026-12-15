@@ -7,6 +7,7 @@ namespace twinroute {
 // Ops must keep host memory alive until wait() and never throw after enqueue.
 struct Slot {
     std::uint64_t copies;
+    std::size_t allocated;
     bool tried;
     bool ready;
     bool pending;
@@ -25,8 +26,9 @@ struct Slot {
         if (!tried) {
             tried = true;
             ready = ops.allocate(capacity);
+            if (ready) allocated = capacity;
         }
-        if (!ready) return false;
+        if (!ready || bytes > allocated) return false;
         drain(ops);
         ops.download(bytes);
         ops.sync_source();
