@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 // W is the maximum slot size in 32-bit words. Packed slots have no tail padding.
 namespace trgpu {
 #ifdef TR_REAL
@@ -16,6 +17,7 @@ struct Device {
     bool (*submit)(void*, const float*, const int*, int);
     bool (*finish)(void*, float*);
     void (*destroy)(void*);
+    std::size_t (*available)();
 };
 Device nvidia();
 Device amd();

@@ -163,5 +163,10 @@ bool finish(void* ptr, float* out) {
     return true;
 }
 }
-Device FACTORY() { return {create,submit,finish,destroy}; }
+static std::size_t available() {
+    std::size_t free_bytes=0, total=0;
+    if (!OK(API(SetDevice)(0)) || !OK(API(MemGetInfo)(&free_bytes,&total))) return 0;
+    return free_bytes;
+}
+Device FACTORY() { return {create,submit,finish,destroy,available}; }
 }

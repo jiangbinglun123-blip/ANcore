@@ -98,3 +98,36 @@ Ryzen 5950X, RTX 4070 SUPER, RX 7900 XT, Windows 11. AtomicChat AD-IQ4_XS layer 
 | 128 / 128 | 211.2 / 211.2 | 479 / 572 | 354 / 452 | 348 / 432 | 432 / 550 |
 
 The shared placement heuristic was slower than fixed placement in earlier runs. Its benefit is uncertain. Cuts were tested in ascending order and device clocks were uncontrolled. These counts do not correspond to a whole-model layer split. The test covers neither a complete transformer block nor text generation.
+
+## Multi-layer expert residency
+
+Use the same Windows SDK setup and Python dependencies as the single-layer test. Start with an idle machine and a local first shard that contains all expert tensors. The commands below use an AVX2-capable CPU. Omit the set command for scalar routing.
+
+~~~bat
+python tests\placement.py
+python gpu\stack.py "path\to\first-shard.gguf" --layers 40 --plan
+python gpu\stack.py "path\to\first-shard.gguf" --layers 40 --plan --budget-mib 7000 12000
+set TR_CPU_FLAGS=/arch:AVX2
+gpu\build.bat stack
+python gpu\stack.py "path\to\first-shard.gguf" --layers 4 --tokens 2
+python gpu\stack.py "path\to\first-shard.gguf" --layers 40 --tokens 2 --cut 96
+~~~
+
+The planner reads tensor sizes without starting a GPU process. An explicit cut assigns IDs below it to CUDA and the remaining IDs plus the shared expert to HIP. The default is 96. With two weight budgets and no explicit cut, the planner chooses the feasible boundary nearest 128. The budgets exclude device contexts, workspace and unrelated model components. The native loader checks free memory before reserving the banks and again before each device allocation. It allows an additional 1 GiB per device plus scratch space. This is a point-in-time check, not a reservation against competing processes.
+
+Python reads GGUF metadata and creates independent CPU references from deterministic hidden states using seed + layer index. It passes tensor offsets, router weights, test inputs and expected results to the native executable. C++ reads packed matrices directly from the same read-only shard, interleaves each bank and uploads it once. Host staging is released after each upload. The shard handle is closed before timing. All banks remain allocated until the last sweep. One persistent CUDA submission thread follows the current layer. The calling thread drives HIP.
+
+For each input, a sweep visits all requested expert banks in order. Each bank receives its own synthetic hidden state. The test compares every top-8 ID and every output component against the CPU reference. A sweep sums timed intervals including CPU routing, dispatch, uploads of activations and offsets, GPU execution, row downloads and reduction. It excludes validation, reference construction and loading. Two warmup passes precede ten measured passes, alternating serial and concurrent submission order. With two inputs, each mode has 20 sweep samples.
+
+These are independent expert evaluations. Outputs do not feed the next layer. The experiment does not implement a full transformer, KV cache or autoregressive generation.
+
+### 40-bank measurements
+
+Windows 11, Ryzen 5950X with AVX2, RTX 4070 SUPER and RX 7900 XT. Same 96/160 split on both runs, two inputs per bank, seed 42. Each run used one shard. Loading time covers the C++ weight read, packing and device allocations after CPU references and device initialization. Timing varies with clock state, storage cache and competing applications.
+
+| Shard | Weight MiB CUDA / HIP | Load s | Serial p50 / p95 ms | Worker p50 / p95 ms | Max absolute error |
+|---|---:|---:|---:|---:|---:|
+| AtomicChat AD-IQ4_XS | 6660 / 11228 | 14.63 | 41.081 / 58.543 | 26.763 / 28.163 | 1.91e-6 |
+| UD-IQ4_XS | 6240 / 10528 | 14.25 | 39.563 / 43.456 | 25.485 / 28.518 | 2.87e-6 |
+
+The comparison is between two schedules inside TwinRoute. The small input set does not exercise every possible routing pattern.

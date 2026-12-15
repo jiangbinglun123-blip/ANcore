@@ -12,6 +12,11 @@ if /i "%~1"=="real" (
     set "TARGET=real"
     set "OUT=tr-real"
 )
+if /i "%~1"=="stack" (
+    set "FLAGS=-DTR_REAL"
+    set "TARGET=stack"
+    set "OUT=tr-stack"
+)
 if not exist build-gpu mkdir build-gpu
 cd /d build-gpu || exit /b 1
 "%CUDA_PATH%\bin\nvcc.exe" %FLAGS% -O3 -std=c++14 -arch=%TR_CUDA_ARCH% -c ..\gpu\expert.cu -o nv.obj -Xcompiler /MD || exit /b 1
