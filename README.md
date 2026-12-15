@@ -8,13 +8,14 @@
 
 [Windows CLI setup](docs/text.md) · Qwen4-35B-A3B · CUDA + HIP · 2048 tokens
 
-现在可以生成文本。TwinRoute 执行 40 层专家计算，独立编译的 llama.cpp CPU 后端负责其余计算。支持单轮中文问答，尚未接入视觉、桌面端或 HTTP 服务。
+现在可以生成文本。TwinRoute 在 CUDA + HIP 双卡上执行 40 层专家计算；其余计算图（Attention、GDN 循环状态、KV Cache、输出头）通过独立编译的 llama.cpp b13043 后端运行，默认优先放到 CUDA0，也可选择 ROCm0 或 CPU 回退。支持单轮中文问答，尚未接入视觉、桌面端或 HTTP 服务。实测入口与数据见 [文本桥接说明](docs/text.md)。
 
 ## What works today
 
 - [Transfer slot](include/slot.hpp) orders a host-staged transfer and fences reuse. The [llama.cpp adapter](adapters/b13043.patch) supplies allocation, streams and events. The source still synchronizes before upload. This path does not implement peer-to-peer DMA.
 - [MoE reference](include/moe.hpp) groups one token’s selected experts by device and combines output rows in router order. The CPU callback runs sequentially. The text bridge uses the two-queue dispatcher and a separate native top-8 router.
 - [Dual-GPU experiment](gpu/README.md) runs synthetic FP32 or [real quantized Qwen4 experts](gpu/README.md#real-qwen4-expert-weights) on CUDA and HIP in one process. A persistent submission thread can drive one queue while the caller drives the other. The CPU merges results in router order.
+- [Text generation](docs/text.md) is working for Qwen4-35B-A3B on both validated GGUF models. TwinRoute owns all 40 expert banks on CUDA + HIP; `--graph-device auto|cuda|rocm|cpu` selects where the llama.cpp non-expert graph runs. Smoke tests covered short QA, a 96-token explanation, a 512-token stress request, both models, and both CUDA0/ROCm0 graph paths.
 - The core builds without llama.cpp or GPU drivers. **Full model inference still requires llama.cpp.** The [multi-layer benchmark](gpu/README.md#multi-layer-expert-residency) can hold all 40 backbone expert banks on two GPUs and test them independently. There is no standalone full-model loader or inference server.
 
 ## Try it without GPUs

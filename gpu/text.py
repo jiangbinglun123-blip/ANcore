@@ -1,6 +1,7 @@
-"""Experimental Qwen4 text generation using the patched b13043 CPU graph."""
+"""Experimental Qwen4 text generation with TwinRoute experts and a GPU non-expert graph."""
 import argparse
 import codecs
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -55,19 +56,36 @@ def main():
     ap.add_argument("-p","--prompt",action="append")
     ap.add_argument("-n",type=int,default=96)
     ap.add_argument("--cut",type=int,default=96)
+    ap.add_argument("--graph-device",choices=("auto","cuda","rocm","cpu"),default="auto",
+                    help="device for the llama.cpp non-expert graph (default: auto)")
     args=ap.parse_args()
     if not 1<=args.cut<=255 or not 1<=args.n<=512:
         ap.error("cut 1..255, generation limit 1..512")
     exe=Path(__file__).resolve().parents[1]/"build-text/build/bin/tr-text.exe"
+    runtime=Path(os.environ.get("TR_GPU_RUNTIME") or
+                 str(Path(__file__).resolve().parents[2]/"vision"/"server-cuda-rocm")).resolve()
+    if args.graph_device=="auto":
+        graph_device=("CUDA0" if (runtime/"ggml-cuda.dll").is_file() else
+                      "ROCm0" if (runtime/"ggml-hip.dll").is_file() else "")
+    else:
+        graph_device={"cuda":"CUDA0","rocm":"ROCm0","cpu":""}[args.graph_device]
+    env=os.environ.copy()
+    env["TR_GPU_RUNTIME"]=str(runtime)
+    env["PATH"]=str(runtime)+os.pathsep+env.get("PATH","")
+    if graph_device:
+        env["TR_GRAPH_DEVICE"]=graph_device
+    else:
+        env.pop("TR_GRAPH_DEVICE",None)
     print("Loading Qwen4 + TwinRoute...",file=sys.stderr,flush=True)
     header=metadata(args.shard,args.cut,args.n)
     with subprocess.Popen([str(exe),str(args.shard.resolve())],cwd=exe.parent,
-                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,env=env) as proc:
         proc.stdin.write(header)
         proc.stdin.flush()
         if proc.stdout.read(4) != bytes(4):
             raise RuntimeError(f"startup failed ({proc.wait()})")
-        print("Ready. TwinRoute CUDA + HIP | llama.cpp CPU | 2048 tokens",file=sys.stderr)
+        graph_label={"CUDA0":"llama.cpp CUDA0","ROCm0":"llama.cpp ROCm0","":"llama.cpp CPU"}[graph_device]
+        print(f"Ready. TwinRoute CUDA + HIP experts | {graph_label} graph | 2048 tokens",file=sys.stderr)
         if args.prompt:
             for question in args.prompt:
                 request(proc,question)

@@ -4,11 +4,18 @@
 #include <codecvt>
 #include <locale>
 #include <exception>
+#include <cstdlib>
+#include <vector>
 
 extern "C" __declspec(dllimport) void tr_bind_ffn(void (*)(int,const float*,float*));
 static Banks* active=nullptr;
 static std::array<unsigned,40> visits{};
 static std::exception_ptr failure;
+
+static std::string env_string(const char* name) {
+    const char* value=std::getenv(name);
+    return value ? value : "";
+}
 
 static void run_ffn(int layer,const float* x,float* y) noexcept {
     try {
@@ -100,12 +107,38 @@ int wmain(int argc,wchar_t** argv) try {
     tr_bind_ffn(run_ffn);
     llama_log_set([](ggml_log_level level,const char* text,void*) {
         if (std::strstr(text,"unused tensor blk.40.")) return;
+        if (std::strstr(text,"tensor overrides to CPU are used with mmap")) return;
+        if (std::getenv("TR_VERBOSE")) { std::fputs(text,stderr); return; }
         if (level==GGML_LOG_LEVEL_ERROR || level==GGML_LOG_LEVEL_WARN) std::fputs(text,stderr);
     },nullptr);
     ggml_backend_load_all_from_path(".");
     llama_backend_init();
     auto mp=llama_model_default_params();
-    mp.n_gpu_layers=0;
+    const std::string graph_device=env_string("TR_GRAPH_DEVICE");
+    ggml_backend_dev_t devices[2]={nullptr,nullptr};
+    std::vector<llama_model_tensor_buft_override> overrides;
+    if (!graph_device.empty()) {
+        if (graph_device!="CUDA0" && graph_device!="ROCm0")
+            throw std::runtime_error("TR_GRAPH_DEVICE must be CUDA0 or ROCm0");
+        std::string runtime=env_string("TR_GPU_RUNTIME");
+        if (runtime.empty()) runtime="F:\\bendi\\vision\\server-cuda-rocm";
+        const std::string plugin=runtime+"\\"+(graph_device=="CUDA0" ? "ggml-cuda.dll" : "ggml-hip.dll");
+        if (!ggml_backend_load(plugin.c_str()))
+            throw std::runtime_error("failed to load graph backend: "+plugin);
+        devices[0]=ggml_backend_dev_by_name(graph_device.c_str());
+        if (!devices[0]) throw std::runtime_error("graph backend device not found");
+        mp.devices=devices;
+        mp.n_gpu_layers=-1;
+        mp.split_mode=LLAMA_SPLIT_MODE_NONE;
+        // TwinRoute owns every expert bank. Keep the llama copies out of VRAM;
+        // they remain metadata-only from the graph's point of view.
+        overrides.push_back({"blk\\.[0-9]+\\.ffn_.*", ggml_backend_cpu_buffer_type()});
+        overrides.push_back({nullptr,nullptr});
+        mp.tensor_buft_overrides=overrides.data();
+        std::fprintf(stderr,"TwinRoute non-expert graph target: %s (%s)\n",graph_device.c_str(),plugin.c_str());
+    } else {
+        mp.n_gpu_layers=0;
+    }
     mp.use_extra_bufts=false;
     mp.load_mode=LLAMA_LOAD_MODE_MMAP;
     const auto path=std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>>{}.to_bytes(argv[1]);
