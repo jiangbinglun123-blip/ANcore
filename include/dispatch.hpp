@@ -7,7 +7,10 @@ namespace twinroute {
 // their own partial work. finish() must drain even when it reports an error.
 template<class Left, class Right>
 std::vector<float> dispatch(const std::vector<unsigned>& owners, const std::vector<Pick>& top,
-                            std::size_t width, Left& left, Right& right, bool overlap = true) {
+                            std::size_t width, Left& left, Right& right, bool overlap = true,
+                            std::size_t picks_per_row = 0) {
+    if (picks_per_row && top.size()%picks_per_row)
+        throw std::invalid_argument("incomplete token group");
     const auto plan = route(owners, top);
     if (!width || top.size() > std::numeric_limits<std::size_t>::max() / width)
         throw std::invalid_argument("invalid row size");
@@ -27,10 +30,10 @@ std::vector<float> dispatch(const std::vector<unsigned>& owners, const std::vect
     }
     if (pending && !left.finish()) ok = false;
     if (!ok) throw std::runtime_error("device queue failed");
-    std::vector<float> out(width);
+    std::vector<float> out(width*(picks_per_row ? top.size()/picks_per_row : 1));
     for (std::size_t i = 0; i < top.size(); ++i)
         for (std::size_t j = 0; j < width; ++j)
-            out[j] += top[i].weight * rows[i*width+j];
+            out[(picks_per_row ? i/picks_per_row : 0)*width+j] += top[i].weight * rows[i*width+j];
     return out;
 }
 }

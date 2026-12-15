@@ -51,6 +51,13 @@ int main() {
     a.fail=false;
     CHECK(dispatch(owners,picks,2,w,b)[0]==2.5f);
     CHECK(dispatch(owners,picks,2,a,b,false)[0]==2.5f);
+    // Two independent rows, first entirely on GPU 0 and second on GPU 1.
+    const std::vector<Pick> grouped{{0,.25f},{2,.75f},{3,.5f},{1,.5f}};
+    const std::vector<float> expected{1.5f,1.f,2.f,1.f};
+    CHECK(dispatch(owners,grouped,2,w,b,true,2)==expected);
+    CHECK(dispatch(owners,grouped,2,a,b,false,2)==expected);
+    try { dispatch(owners,grouped,2,w,b,true,3); return 1; }
+    catch(const std::invalid_argument&) {}
     try { dispatch(owners,picks,0,w,b); return 1; }
     catch(const std::invalid_argument&) {}
 }

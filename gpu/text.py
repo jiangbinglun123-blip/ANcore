@@ -16,7 +16,7 @@ def metadata(path, cut, limit):
     ts = {t.name:t for t in reader.tensors}
     key = reader.fields.get("qwen4exp.expert_weights_scale")
     scale = float(key.contents()) if key else 1.0
-    data = bytearray(struct.pack("<4sII", b"TR04", cut, limit))
+    data = bytearray(struct.pack("<4sII", b"TR05", cut, limit))
     for i in range(40):
         mode, routed = bank(ts, i, False)
         _, shared = bank(ts, i, True)
@@ -31,11 +31,11 @@ def metadata(path, cut, limit):
     return data
 
 
-def request(proc, question):
+def request(proc, question, tile):
     prompt = ("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n"
               "<|im_start|>user\n"+question+"<|im_end|>\n"
               "<|im_start|>assistant\n<think></think>").encode()
-    proc.stdin.write(struct.pack("<I",len(prompt))+prompt)
+    proc.stdin.write(struct.pack("<II",len(prompt),tile)+prompt)
     proc.stdin.flush()
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     while True:
@@ -58,6 +58,8 @@ def main():
     ap.add_argument("--cut",type=int,default=96)
     ap.add_argument("--graph-device",choices=("auto","cuda","rocm","cpu"),default="auto",
                     help="device for the llama.cpp non-expert graph (default: auto)")
+    ap.add_argument("--prefill-tile",type=int,choices=range(1,9),default=8,
+                    help="prompt rows per dual-GPU submission (default 8, scalar 1)")
     args=ap.parse_args()
     if not 1<=args.cut<=255 or not 1<=args.n<=512:
         ap.error("cut 1..255, generation limit 1..512")
@@ -88,7 +90,7 @@ def main():
         print(f"Ready. TwinRoute CUDA + HIP experts | {graph_label} graph | 2048 tokens",file=sys.stderr)
         if args.prompt:
             for question in args.prompt:
-                request(proc,question)
+                request(proc,question,args.prefill_tile)
         else:
             while True:
                 try:
@@ -98,7 +100,7 @@ def main():
                 if question=="/exit":
                     break
                 if question:
-                    request(proc,question)
+                    request(proc,question,args.prefill_tile)
         proc.stdin.write(bytes(4))
         proc.stdin.close()
         if proc.wait():

@@ -4,6 +4,8 @@ This is an experimental Windows x64 CLI for Qwen4-35B-A3B. TwinRoute runs the re
 
 ## Build
 
+When upgrading from TR04, start with a fresh b13043 copy in `build-text\src` and a fresh `build-text\build` directory. Keep the Python wrapper, `tr-text.exe` and patched `llama.dll` together at the same revision. TR05 changes the pipe format and the expert callback ABI.
+
 Use an x64 Visual Studio 2022 developer prompt with AVX2, CMake and Ninja. Follow [GPU prerequisites](../gpu/README.md) for the CUDA and ROCm SDK layout and runtime DLL search path. Use Python with gguf 0.19.0 and NumPy. Run from the repository root. Put a clean copy of the [b13043 sources](https://github.com/ggml-org/llama.cpp/tree/b13043) in build-text\src. The hook checks the graph source hash before editing that copy. Do not use a production checkout. This path is independent of the scheduler patch.
 
 ~~~bat
@@ -30,11 +32,26 @@ Wait for Ready. Type one question per line and use /exit to release the model. E
 | `rocm` | `ROCm0` via `TR_GPU_RUNTIME\ggml-hip.dll` |
 | `cpu` | Original all-CPU llama.cpp graph |
 
-In all GPU graph modes the 40 TwinRoute expert banks still run on both CUDA and HIP. `--cut` keeps its original meaning: expert IDs below `cut` go to CUDA, IDs from `cut` onward plus the shared expert go to HIP. Default placement assigns 96 routed experts to CUDA and 160 plus the shared expert to HIP per layer. The custom graph node processes prompt rows sequentially. The engine checks that each decode step visited all 40 expert banks and that every single-token pass called each bank exactly once. Counts measure layer-row evaluations, not individual experts.
+In all GPU graph modes the 40 TwinRoute expert banks still run on both CUDA and HIP. `--cut` keeps its original meaning: expert IDs below `cut` go to CUDA, IDs from `cut` onward plus the shared expert go to HIP. Default placement assigns 96 routed experts to CUDA and 160 plus the shared expert to HIP per layer. The custom graph node groups up to eight prompt rows per submission. Each row keeps its own top-eight experts and shared expert. The engine checks that each decode step visited all 40 expert banks and that every single-token pass called each bank exactly once. Counts measure layer-row evaluations, not individual experts.
 
 ## Smoke test
 
 On Windows 11 with a Ryzen 5950X, RTX 4070 SUPER and RX 7900 XT, the AtomicChat AD-IQ4_XS model produced a 76-token Chinese explanation of sky color and then answered 6 × 7 with 42. First output in the longer request arrived after 1.57 seconds and the request took 12.38 seconds. The timer starts after loading and context setup. Startup also includes GGUF parsing, expert loading and CPU model initialization. This is a functionality check, not a controlled speed or accuracy comparison with llama.cpp.
+
+## Batched prefill
+
+`--prefill-tile` accepts 1 through 8 (default 8). Use 1 for a single-row baseline. Decode still generates one token at a time. The log reports `groups` across prefill and decode.
+
+Run `python tests/prefill_gpu.py "path\to\first-shard.gguf"` with the AD-IQ4_XS model and CUDA0 graph plugin available. The test loads the model once, warms up with arithmetic, then compares greedy output across tile sizes 1 and 8 in alternating order. It checks for 42, Rayleigh scattering and the requested project code.
+
+Time to first token in seconds on RTX 4070 SUPER + RX 7900 XT, CUDA0 graph, cut 96, 48-token output limit. Each cell shows four runs across two sessions after model loading and context creation.
+
+| Prompt | Tile 1 | Tile 8 |
+|---|---:|---:|
+| Chinese sky question, 28 tokens | 0.801 / 0.790 / 0.559 / 0.571 | 0.439 / 0.386 / 0.336 / 0.331 |
+| Project code retrieval, 162 tokens | 4.319 / 3.232 / 3.081 / 3.127 | 1.661 / 1.690 / 1.699 / 1.684 |
+
+Both modes returned identical text for all three prompts. These short tests compare TwinRoute settings only. They do not establish long-context performance or a change in decode speed.
 
 ## GPU non-expert graph (first working version)
 

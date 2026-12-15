@@ -8,6 +8,8 @@
 
 [Windows CLI setup](docs/text.md) · Qwen4-35B-A3B · CUDA + HIP · 2048 tokens
 
+提示词预填充默认每组处理 8 个 token，每个 token 独立选专家。用 `--prefill-tile 1` 可对照单行模式。旧版用户升级时需要重新构建文本桥接和配套 DLL，详见[构建说明](docs/text.md#build)。
+
 现在可以生成文本。TwinRoute 在 CUDA + HIP 双卡上执行 40 层专家计算；其余计算图（Attention、GDN 循环状态、KV Cache、输出头）通过独立编译的 llama.cpp b13043 后端运行，默认优先放到 CUDA0，也可选择 ROCm0 或 CPU 回退。支持单轮中文问答，尚未接入视觉、桌面端或 HTTP 服务。实测入口与数据见 [文本桥接说明](docs/text.md)。
 
 ## What works today

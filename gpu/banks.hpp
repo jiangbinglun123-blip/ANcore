@@ -135,12 +135,19 @@ struct Banks {
         std::fprintf(stderr,"loaded %.2fs free MiB %.1f/%.1f\n",std::chrono::duration<double>(Clock::now()-start).count(),
                     double(dev[0].available())/MiB,double(dev[1].available())/MiB);
     }
-    std::vector<float> apply(unsigned index,const float* x,bool parallel=true) {
+    std::vector<float> apply(unsigned index,const float* x,bool parallel=true,int count=1) {
         auto& l=layers.at(index);
+        if (count<1 || count>Tile) throw std::invalid_argument("bad tile");
         auto picks=route_token(l.gate.data(),x,D,l.scale);
+        picks.reserve(count*Batch);
+        for (int row=1;row<count;++row) {
+            auto more=route_token(l.gate.data(),x+row*D,D,l.scale);
+            picks.insert(picks.end(),more.begin(),more.end());
+        }
+        l.q[0]->tokens=l.q[1]->tokens=count;
         cursor.current=l.q[0].get();
         cursor.current->x=l.q[1]->x=x;
-        return parallel ? dispatch(owner,picks,D,worker,*l.q[1]) :
-                          dispatch(owner,picks,D,*cursor.current,*l.q[1],false);
+        return parallel ? dispatch(owner,picks,D,worker,*l.q[1],true,Batch) :
+                          dispatch(owner,picks,D,*cursor.current,*l.q[1],false,Batch);
     }
 };

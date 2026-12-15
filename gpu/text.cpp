@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <vector>
 
-extern "C" __declspec(dllimport) void tr_bind_ffn(void (*)(int,const float*,float*));
+extern "C" __declspec(dllimport) void tr_bind_batch_ffn(void (*)(int,const float*,float*,int64_t,size_t,size_t));
 static Banks* active=nullptr;
 static std::array<unsigned,40> visits{};
 static std::exception_ptr failure;
@@ -17,17 +17,34 @@ static std::string env_string(const char* name) {
     return value ? value : "";
 }
 
-static void run_ffn(int layer,const float* x,float* y) noexcept {
+static int tile=Tile;
+static unsigned submissions=0;
+
+static void run_ffn(int layer,const float* x,float* y,int64_t rows,size_t xs,size_t ys) noexcept {
     try {
         if (!failure) {
-            auto out=active->apply(layer,x);
-            for (float v:out) if (!std::isfinite(v)) throw std::runtime_error("nonfinite expert output");
-            std::copy(out.begin(),out.end(),y);
-            ++visits.at(layer);
+            std::array<float,Tile*D> packed;
+            for (int64_t i=0;i<rows;i+=tile) {
+                int count=int(std::min<int64_t>(tile,rows-i));
+                auto src=reinterpret_cast<const unsigned char*>(x)+i*xs;
+                const float* input=reinterpret_cast<const float*>(src);
+                if (count>1 && xs!=D*sizeof(float)) {
+                    for (int k=0;k<count;++k)
+                        std::memcpy(packed.data()+k*D,src+k*xs,D*sizeof(float));
+                    input=packed.data();
+                }
+                auto out=active->apply(layer,input,true,count);
+                for (float v:out) if (!std::isfinite(v)) throw std::runtime_error("nonfinite expert output");
+                for (int k=0;k<count;++k)
+                    std::memcpy(reinterpret_cast<unsigned char*>(y)+(i+k)*ys,out.data()+k*D,D*sizeof(float));
+                visits.at(layer)+=count;
+                ++submissions;
+            }
             return;
         }
     } catch (...) { failure=std::current_exception(); }
-    std::fill_n(y,D,0.f);
+    for (int64_t i=0;i<rows;++i)
+        std::memset(reinterpret_cast<unsigned char*>(y)+i*ys,0,D*sizeof(float));
 }
 
 static void frame(const char* text,unsigned len) {
@@ -54,6 +71,7 @@ static void generate(llama_model* model, const std::string& prompt, int limit) {
     int pos=0, emitted=0, steps=0;
     llama_token next=0;
     unsigned calls=0;
+    submissions=0;
     auto start=Clock::now();
     auto first=start;
     while (emitted<limit) {
@@ -88,8 +106,8 @@ static void generate(llama_model* model, const std::string& prompt, int limit) {
         ++emitted;
     }
     const auto end=Clock::now();
-    std::fprintf(stderr,"TwinRoute prompt=%d generated=%d steps=%d layers=40/40 expert_calls=%u first=%.2fs elapsed=%.2fs\n",
-        n,emitted,steps,calls,std::chrono::duration<double>(first-start).count(),
+    std::fprintf(stderr,"TwinRoute prompt=%d generated=%d steps=%d layers=40/40 expert_calls=%u tile=%d groups=%u first=%.3fs elapsed=%.3fs\n",
+        n,emitted,steps,calls,tile,submissions,std::chrono::duration<double>(first-start).count(),
         std::chrono::duration<double>(end-start).count());
     if (!emitted) throw std::runtime_error("empty generation");
 }
@@ -101,10 +119,10 @@ int wmain(int argc,wchar_t** argv) try {
     char magic[4];
     read_exact(stdin,magic,4);
     unsigned cut=get<unsigned>(),limit=get<unsigned>();
-    if (std::memcmp(magic,"TR04",4) || limit<1 || limit>512) throw std::runtime_error("bad request");
+    if (std::memcmp(magic,"TR05",4) || limit<1 || limit>512) throw std::runtime_error("bad request");
     Banks banks(argv[1],40,0,cut);
     active=&banks;
-    tr_bind_ffn(run_ffn);
+    tr_bind_batch_ffn(run_ffn);
     llama_log_set([](ggml_log_level level,const char* text,void*) {
         if (std::strstr(text,"unused tensor blk.40.")) return;
         if (std::strstr(text,"tensor overrides to CPU are used with mmap")) return;
@@ -121,7 +139,7 @@ int wmain(int argc,wchar_t** argv) try {
         if (graph_device!="CUDA0" && graph_device!="ROCm0")
             throw std::runtime_error("TR_GRAPH_DEVICE must be CUDA0 or ROCm0");
         std::string runtime=env_string("TR_GPU_RUNTIME");
-        if (runtime.empty()) runtime="F:\\bendi\\vision\\server-cuda-rocm";
+        if (runtime.empty()) throw std::runtime_error("TR_GPU_RUNTIME is required for GPU graph");
         const std::string plugin=runtime+"\\"+(graph_device=="CUDA0" ? "ggml-cuda.dll" : "ggml-hip.dll");
         if (!ggml_backend_load(plugin.c_str()))
             throw std::runtime_error("failed to load graph backend: "+plugin);
@@ -148,6 +166,8 @@ int wmain(int argc,wchar_t** argv) try {
     for (;;) {
         unsigned bytes=get<unsigned>();
         if (!bytes) break;
+        tile=int(get<unsigned>());
+        if (tile<1 || tile>Tile) throw std::runtime_error("invalid prefill tile");
         if (bytes>65536) throw std::runtime_error("message too large");
         std::string prompt(bytes,' ');
         read_exact(stdin,&prompt[0],bytes);

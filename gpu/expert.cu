@@ -19,7 +19,6 @@ namespace {
 struct State {
     API(Stream_t) stream{};
     float *weights{}, *x{}, *hidden{}, *y{}, *host{};
-    int *ids{};
     int count{}, active{}, offsets[MaxSlots]{};
 };
 __device__ float reduce_block(float v, float* partial) {
@@ -34,13 +33,15 @@ __device__ float reduce_block(float v, float* partial) {
 }
 __global__ void gate_up(const float* w, const float* x, const int* ids, float* h) {
     const int i = blockIdx.x, e = blockIdx.y;
+    const int offset=ids[2*e];
 #ifdef TR_REAL
-    const auto slot = reinterpret_cast<const Byte*>(w + ids[e]);
+    const auto slot = reinterpret_cast<const Byte*>(w + offset);
     const int mode = slot[0];
     const int step = (D*H/256)*(mode==0 ? 136 : mode==1 ? 176 : 272);
 #else
-    const float* row = w + ids[e] + i*D;
+    const float* row = w + offset + i*D;
 #endif
+    x += ids[2*e+1]*D;
     float g = 0, u = 0;
     for (int j = threadIdx.x; j < D; j += 128) {
 #ifdef TR_REAL
@@ -58,12 +59,13 @@ __global__ void gate_up(const float* w, const float* x, const int* ids, float* h
 }
 __global__ void down(const float* w, const float* h, const int* ids, float* y) {
     const int i = blockIdx.x, e = blockIdx.y;
+    const int offset=ids[2*e];
 #ifdef TR_REAL
-    const auto slot = reinterpret_cast<const Byte*>(w + ids[e]);
+    const auto slot = reinterpret_cast<const Byte*>(w + offset);
     const int mode = slot[0];
     const int step = (D*H/256)*(mode==0 ? 136 : mode==1 ? 176 : 272);
 #else
-    const float* row = w + ids[e] + 2*H*D + i*H;
+    const float* row = w + offset + 2*H*D + i*H;
 #endif
     float v = 0;
     for (int j = threadIdx.x; j < H; j += 128) {
@@ -119,9 +121,9 @@ void* create(const float* w, int count, int words) {
 #endif
     }
     if (offset!=words) { delete s; return nullptr; }
-    const size_t staging = (D+Batch*D)*sizeof(float)+Batch*sizeof(int);
+    const size_t staging = (Tile+Jobs)*D*sizeof(float)+2*Jobs*sizeof(int);
     if (!OK(API(SetDevice)(0)) || !OK(API(StreamCreate)(&s->stream)) ||
-        !OK(API(Malloc)((void**)&s->weights,words*sizeof(float)+Batch*H*sizeof(float)+staging)) ||
+        !OK(API(Malloc)((void**)&s->weights,words*sizeof(float)+Jobs*H*sizeof(float)+staging)) ||
 #ifdef __HIP__
         !OK(hipHostMalloc((void**)&s->host,staging)) ||
 #else
@@ -132,25 +134,28 @@ void* create(const float* w, int count, int words) {
         return nullptr;
     }
     s->hidden = s->weights+words;
-    s->y = s->hidden+Batch*H;
-    s->x = s->y+Batch*D;
-    s->ids = reinterpret_cast<int*>(s->x+D);
+    s->y = s->hidden+Jobs*H;
+    s->x = s->y+Jobs*D;
     return s;
 }
-bool submit(void* ptr, const float* x, const int* ids, int n) {
+bool submit(void* ptr, const float* x, const int* ids, const int* tokens, int n, int rows) {
     auto s = static_cast<State*>(ptr);
-    if (n < 1 || n > Batch) return false;
-    for (int j=0;j<n;++j) if (ids[j]<0 || ids[j]>=s->count) return false;
+    if (n < 1 || n > Jobs || rows<1 || rows>Tile) return false;
+    for (int j=0;j<n;++j) if (ids[j]<0 || ids[j]>=s->count || tokens[j]<0 || tokens[j]>=rows) return false;
     s->active = n;
-    auto input = s->host+Batch*D;
-    std::memcpy(input,x,D*sizeof(float));
-    int offsets[Batch];
-    for (int j=0;j<n;++j) offsets[j]=s->offsets[ids[j]];
-    std::memcpy(input+D,offsets,n*sizeof(int));
-    if (!OK(API(MemcpyAsync)(s->x,input,D*sizeof(float)+n*sizeof(int),API(MemcpyHostToDevice),s->stream))) return false;
-    gate_up<<<dim3(H,n),128,0,s->stream>>>(s->weights,s->x,s->ids,s->hidden);
+    auto input = s->host+Jobs*D;
+    std::memcpy(input,x,rows*D*sizeof(float));
+    int offsets[2*Jobs];
+    for (int j=0;j<n;++j) {
+        offsets[2*j]=s->offsets[ids[j]];
+        offsets[2*j+1]=tokens[j];
+    }
+    auto device_ids=reinterpret_cast<int*>(s->x+rows*D);
+    std::memcpy(input+rows*D,offsets,2*n*sizeof(int));
+    if (!OK(API(MemcpyAsync)(s->x,input,rows*D*sizeof(float)+2*n*sizeof(int),API(MemcpyHostToDevice),s->stream))) return false;
+    gate_up<<<dim3(H,n),128,0,s->stream>>>(s->weights,s->x,device_ids,s->hidden);
     if (OK(API(GetLastError)())) {
-        down<<<dim3(D,n),128,0,s->stream>>>(s->weights,s->hidden,s->ids,s->y);
+        down<<<dim3(D,n),128,0,s->stream>>>(s->weights,s->hidden,device_ids,s->y);
         if (OK(API(GetLastError)()) && OK(API(MemcpyAsync)(s->host,s->y,n*D*sizeof(float),API(MemcpyDeviceToHost),s->stream))) return true;
     }
     API(StreamSynchronize)(s->stream);
