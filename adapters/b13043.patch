@@ -1,0 +1,119 @@
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -8,6 +8,7 @@
+ #include <windows.h>
+ #endif
+ 
++#include "slot.hpp"
+ #include "ggml-backend.h"
+ #include "ggml-backend-impl.h"
+ #include "ggml-alloc.h"
+@@ -1194,7 +1195,16 @@
+     struct ggml_cgraph graph;
+ };
+ 
++struct ggml_hybrid_stage {
++    ggml_backend_buffer_t host;
++    ggml_backend_event_t done;
++    twinroute::Slot slot;
++    void wait() { ggml_backend_event_synchronize(done); }
++};
++
+ struct ggml_backend_sched {
++    bool hybrid;
++    ggml_hybrid_stage stage[GGML_SCHED_MAX_BACKENDS];
+     bool is_reset; // true if the scheduler has been reset since the last graph split
+     bool is_alloc;
+ 
+@@ -2156,6 +2166,58 @@
+         ggml_backend_buffer_is_host(t->buffer);
+ }
+ 
++// The caller already ordered the destination stream after its last use of dst.
++// Only the source must finish before the other runtime can read the host bytes.
++static bool ggml_hybrid_copy(ggml_hybrid_stage & stage, ggml_backend_t from, ggml_backend_t to,
++                             const ggml_tensor * src, ggml_tensor * dst) {
++    const size_t limit = 4 * 1024 * 1024;
++    const size_t n = ggml_nbytes(src);
++    if (!n || n > limit || !from->iface.get_tensor_async || !to->iface.set_tensor_async ||
++        !to->iface.event_record || !ggml_are_same_layout(src, dst)) {
++        return false;
++    }
++    const char * a = ggml_backend_name(from);
++    const char * b = ggml_backend_name(to);
++    if (!((strncmp(a,"CUDA",4)==0 && strncmp(b,"ROCm",4)==0) ||
++          (strncmp(a,"ROCm",4)==0 && strncmp(b,"CUDA",4)==0))) {
++        return false;
++    }
++    auto sb = src->view_src ? src->view_src->buffer : src->buffer;
++    auto db = dst->view_src ? dst->view_src->buffer : dst->buffer;
++    if (!sb || !db || sb->buft != ggml_backend_get_default_buffer_type(from) ||
++                      db->buft != ggml_backend_get_default_buffer_type(to)) {
++        return false;
++    }
++    struct Ops {
++        ggml_hybrid_stage & stage;
++        ggml_backend_t from, to;
++        const ggml_tensor * src;
++        ggml_tensor * dst;
++
++        bool allocate(size_t capacity) {
++            auto type = ggml_backend_dev_host_buffer_type(to->device);
++            if (!type || !ggml_backend_buft_is_host(type)) return false;
++            stage.done = ggml_backend_event_new(to->device);
++            if (!stage.done) return false;
++            stage.host = ggml_backend_buft_alloc_buffer(type, capacity);
++            if (!stage.host) return false;
++            GGML_LOG_INFO("hybrid-stage: %s -> %s via %s\n", ggml_backend_name(from),
++                          ggml_backend_name(to), ggml_backend_buffer_name(stage.host));
++            return true;
++        }
++        void wait() { stage.wait(); }
++        void download(size_t size) {
++            ggml_backend_tensor_get_async(from, src, ggml_backend_buffer_get_base(stage.host), 0, size);
++        }
++        void sync_source() { ggml_backend_synchronize(from); }
++        void upload(size_t size) {
++            ggml_backend_tensor_set_async(to, dst, ggml_backend_buffer_get_base(stage.host), 0, size);
++        }
++        void record() { ggml_backend_event_record(stage.done, to); }
++    } ops = { stage, from, to, src, dst };
++    return stage.slot.transfer(ops, n, limit);
++}
++
+ // returns true if the copy is reading asynchronously from host memory, to safely write to the memory a synchronization on the split backend is then needed
+ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input) {
+     const int split_backend_id = split->backend_id;
+@@ -2208,6 +2270,9 @@
+     // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
+     // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
+     if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
++        if (sched->hybrid && ggml_hybrid_copy(sched->stage[split_backend_id], input_backend, split_backend, input, input_cpy)) {
++            return false;
++        }
+         ggml_backend_synchronize(input_backend);
+         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+             ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
+@@ -2386,6 +2451,8 @@
+     GGML_ASSERT(ggml_backend_dev_type(ggml_backend_get_device(backends[n_backends - 1])) == GGML_BACKEND_DEVICE_TYPE_CPU);
+ 
+     struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
++    const char * hybrid = getenv("GGML_HYBRID_STAGE");
++    sched->hybrid = hybrid && strcmp(hybrid, "1") == 0;
+ 
+     const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
+     sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;
+@@ -2460,6 +2527,13 @@
+             ggml_backend_event_free(sched->events[b][c]);
+         }
+         ggml_backend_event_free(sched->prefetch_events[b]);
++        auto & stage = sched->stage[b];
++        if (stage.slot.copies) {
++            stage.slot.drain(stage);
++            GGML_LOG_INFO("hybrid-stage: dst %d, %llu copies\n", b, (unsigned long long) stage.slot.copies);
++        }
++        ggml_backend_event_free(stage.done);
++        ggml_backend_buffer_free(stage.host);
+     }
+     ggml_gallocr_free(sched->galloc);
+     ggml_free(sched->ctx);
