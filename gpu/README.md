@@ -64,7 +64,7 @@ Independent per-layer checks on Windows 11, CUDA 12.4 and ROCm 10.2, seed 42. Ti
 | AtomicChat AD-IQ4_XS | 696.30 | 405.80 | 386.50 | 44.77% |
 | UD-IQ4_XS | 694.00 | 403.60 | 374.05 | 45.05% |
 
-Both runs checked 8 selected experts out of 256 and a shared expert per layer. Worker p50 was lower than serial on all 40 layers of each model in these runs. Maximum absolute merged error was 2.861e-6 (AD) and 1.907e-6 (UD). The largest individual error was 1.526e-5. Clock states and background activity were uncontrolled. These numbers compare schedules inside TwinRoute only.
+Both runs checked 8 selected experts out of 256 and a shared expert per layer. Worker p50 was lower than serial on all 40 layers of each model in these runs. Maximum absolute merged error was 2.861e-6 (AD) and 1.907e-6 (UD). The largest individual error was 1.526e-5. Clock states and background activity were uncontrolled. These numbers compare schedules inside ANcore only.
 
 ## Resident routing
 
@@ -130,4 +130,4 @@ Windows 11, Ryzen 5950X with AVX2, RTX 4070 SUPER and RX 7900 XT. Same 96/160 sp
 | AtomicChat AD-IQ4_XS | 6660 / 11228 | 14.63 | 41.081 / 58.543 | 26.763 / 28.163 | 1.91e-6 |
 | UD-IQ4_XS | 6240 / 10528 | 14.25 | 39.563 / 43.456 | 25.485 / 28.518 | 2.87e-6 |
 
-The comparison is between two schedules inside TwinRoute. The small input set does not exercise every possible routing pattern.
+The comparison is between two schedules inside ANcore. The small input set does not exercise every possible routing pattern.

@@ -1,7 +1,7 @@
 #include "router.hpp"
 #include <limits>
 #include <random>
-using namespace twinroute;
+using namespace ancore;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while(0)
 
 int main() {

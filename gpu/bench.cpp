@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <random>
 using namespace trgpu;
-using namespace twinroute;
+using namespace ancore;
 
 std::vector<float> reference(const float* w, const float* x) {
     float h[H];

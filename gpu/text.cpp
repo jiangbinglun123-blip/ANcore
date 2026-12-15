@@ -90,7 +90,7 @@ static void generate(llama_model* model, const std::string& prompt, int limit) {
         llama_synchronize(ctx.get());
         if (failure) std::rethrow_exception(failure);
         for (auto count:visits) {
-            if (!count || (size==1 && count!=1)) throw std::runtime_error("missing or repeated TwinRoute layer");
+            if (!count || (size==1 && count!=1)) throw std::runtime_error("missing or repeated ANcore layer");
             calls+=count;
         }
         ++steps;
@@ -106,7 +106,7 @@ static void generate(llama_model* model, const std::string& prompt, int limit) {
         ++emitted;
     }
     const auto end=Clock::now();
-    std::fprintf(stderr,"TwinRoute prompt=%d generated=%d steps=%d layers=40/40 expert_calls=%u tile=%d groups=%u first=%.3fs elapsed=%.3fs\n",
+    std::fprintf(stderr,"ANcore prompt=%d generated=%d steps=%d layers=40/40 expert_calls=%u tile=%d groups=%u first=%.3fs elapsed=%.3fs\n",
         n,emitted,steps,calls,tile,submissions,std::chrono::duration<double>(first-start).count(),
         std::chrono::duration<double>(end-start).count());
     if (!emitted) throw std::runtime_error("empty generation");
@@ -148,12 +148,12 @@ int wmain(int argc,wchar_t** argv) try {
         mp.devices=devices;
         mp.n_gpu_layers=-1;
         mp.split_mode=LLAMA_SPLIT_MODE_NONE;
-        // TwinRoute owns every expert bank. Keep the llama copies out of VRAM;
+        // ANcore owns every expert bank. Keep the llama copies out of VRAM;
         // they remain metadata-only from the graph's point of view.
         overrides.push_back({"blk\\.[0-9]+\\.ffn_.*", ggml_backend_cpu_buffer_type()});
         overrides.push_back({nullptr,nullptr});
         mp.tensor_buft_overrides=overrides.data();
-        std::fprintf(stderr,"TwinRoute non-expert graph target: %s (%s)\n",graph_device.c_str(),plugin.c_str());
+        std::fprintf(stderr,"ANcore non-expert graph target: %s (%s)\n",graph_device.c_str(),plugin.c_str());
     } else {
         mp.n_gpu_layers=0;
     }
@@ -178,6 +178,6 @@ int wmain(int argc,wchar_t** argv) try {
     llama_backend_free();
     return 0;
 } catch (const std::exception& e) {
-    std::fprintf(stderr,"TwinRoute: %s\n",e.what());
+    std::fprintf(stderr,"ANcore: %s\n",e.what());
     return 1;
 }

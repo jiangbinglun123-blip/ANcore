@@ -3,7 +3,7 @@
 #include <string>
 #include <random>
 #include <algorithm>
-using namespace twinroute;
+using namespace ancore;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while(0)
 struct Mock {
     std::string log;

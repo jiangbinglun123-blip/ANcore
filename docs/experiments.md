@@ -1,6 +1,6 @@
 # Transfer experiment 001
 
-The initial inline scheduler prototype predates extraction into TwinRoute. These measurements describe that prototype only. The extracted adapter compiled on Windows and listed both GPUs. Model validation after extraction is pending.
+The initial inline scheduler prototype predates extraction into ANcore. These measurements describe that prototype only. The extracted adapter compiled on Windows and listed both GPUs. Model validation after extraction is pending.
 
 Windows 11, RTX 4070 SUPER + RX 7900 XT, b13043, Qwen4-35B-A3B IQ4_XS, layer split 30/70, no CPU experts, physical batch 256, K q5_0 and V q4_0. Both arms used the same official CUDA plugin with an FP16 vector attention fallback and the same custom HIP plugin.
 

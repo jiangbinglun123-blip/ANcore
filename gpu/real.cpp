@@ -7,7 +7,7 @@
 #include <io.h>
 #include <string>
 using namespace trgpu;
-using namespace twinroute;
+using namespace ancore;
 
 static void read_bytes(void* dst, size_t n) {
     if (std::fread(dst,1,n,stdin)!=n) throw std::runtime_error("truncated fixture");

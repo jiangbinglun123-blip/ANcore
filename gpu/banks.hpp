@@ -12,7 +12,7 @@
 #include <cstdint>
 
 using namespace trgpu;
-using namespace twinroute;
+using namespace ancore;
 using Clock = std::chrono::steady_clock;
 constexpr size_t MiB=1u<<20;
 static void read_exact(FILE* file, void* dst, size_t bytes) {

@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace twinroute {
+namespace ancore {
 struct Pick { unsigned expert; float weight; };
 struct Job { unsigned expert; std::size_t slot; };
 using Plan = std::array<std::vector<Job>, 2>;

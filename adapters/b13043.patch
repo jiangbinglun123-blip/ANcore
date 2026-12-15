@@ -15,7 +15,7 @@
 +struct ggml_hybrid_stage {
 +    ggml_backend_buffer_t host;
 +    ggml_backend_event_t done;
-+    twinroute::Slot slot;
++    ancore::Slot slot;
 +    void wait() { ggml_backend_event_synchronize(done); }
 +};
 +

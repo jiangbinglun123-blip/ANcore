@@ -1,6 +1,6 @@
-# TwinRoute text bridge
+# ANcore text bridge
 
-This is an experimental Windows x64 CLI for Qwen4-35B-A3B. TwinRoute runs the real routed and shared expert computation in all 40 backbone layers on both GPUs (CUDA for NVIDIA and HIP for AMD), on prefill and decode. The host uses the llama.cpp b13043 graph and C API for tokenization, attention, recurrent/KV state, the output head, greedy sampling and detokenization. It still links against llama and ggml.
+This is an experimental Windows x64 CLI for Qwen4-35B-A3B. ANcore runs the real routed and shared expert computation in all 40 backbone layers on both GPUs (CUDA for NVIDIA and HIP for AMD), on prefill and decode. The host uses the llama.cpp b13043 graph and C API for tokenization, attention, recurrent/KV state, the output head, greedy sampling and detokenization. It still links against llama and ggml.
 
 ## Build
 
@@ -17,7 +17,7 @@ python gpu\text.py "path\to\first-shard.gguf" -n 256
 
 The complete command rebuilds the GPU objects for real packed weights. Do not link against object files from the synthetic FP32 target. Keep both original GGUF shards together. Use an idle GPU pair. The wrapper opens the first shard read-only and passes metadata through a local pipe. CPU model mapping still needs host memory. No server or TCP port is opened.
 
-The non-expert graph uses llama.cpp's b13043 backend plugin for one GPU. Point `TR_GPU_RUNTIME` at a directory containing matching `ggml-cuda.dll` and/or `ggml-hip.dll`; the default is the sibling `vision\server-cuda-rocm` runtime used on the test machine. The GPU backend only runs the non-expert graph; TwinRoute's own CUDA and HIP kernels remain responsible for every expert bank. The model loader keeps expert tensors on the CPU-mapped path so the llama graph does not duplicate the quantized expert weights in VRAM.
+The non-expert graph uses llama.cpp's b13043 backend plugin for one GPU. Point `TR_GPU_RUNTIME` at a directory containing matching `ggml-cuda.dll` and/or `ggml-hip.dll`; the default is the sibling `vision\server-cuda-rocm` runtime used on the test machine. The GPU backend only runs the non-expert graph; ANcore's own CUDA and HIP kernels remain responsible for every expert bank. The model loader keeps expert tensors on the CPU-mapped path so the llama graph does not duplicate the quantized expert weights in VRAM.
 
 ## Usage
 
@@ -32,7 +32,7 @@ Wait for Ready. Type one question per line and use /exit to release the model. E
 | `rocm` | `ROCm0` via `TR_GPU_RUNTIME\ggml-hip.dll` |
 | `cpu` | Original all-CPU llama.cpp graph |
 
-In all GPU graph modes the 40 TwinRoute expert banks still run on both CUDA and HIP. `--cut` keeps its original meaning: expert IDs below `cut` go to CUDA, IDs from `cut` onward plus the shared expert go to HIP. Default placement assigns 96 routed experts to CUDA and 160 plus the shared expert to HIP per layer. The custom graph node groups up to eight prompt rows per submission. Each row keeps its own top-eight experts and shared expert. The engine checks that each decode step visited all 40 expert banks and that every single-token pass called each bank exactly once. Counts measure layer-row evaluations, not individual experts.
+In all GPU graph modes the 40 ANcore expert banks still run on both CUDA and HIP. `--cut` keeps its original meaning: expert IDs below `cut` go to CUDA, IDs from `cut` onward plus the shared expert go to HIP. Default placement assigns 96 routed experts to CUDA and 160 plus the shared expert to HIP per layer. The custom graph node groups up to eight prompt rows per submission. Each row keeps its own top-eight experts and shared expert. The engine checks that each decode step visited all 40 expert banks and that every single-token pass called each bank exactly once. Counts measure layer-row evaluations, not individual experts.
 
 ## Smoke test
 
@@ -51,7 +51,7 @@ Time to first token in seconds on RTX 4070 SUPER + RX 7900 XT, CUDA0 graph, cut 
 | Chinese sky question, 28 tokens | 0.801 / 0.790 / 0.559 / 0.571 | 0.439 / 0.386 / 0.336 / 0.331 |
 | Project code retrieval, 162 tokens | 4.319 / 3.232 / 3.081 / 3.127 | 1.661 / 1.690 / 1.699 / 1.684 |
 
-Both modes returned identical text for all three prompts. These short tests compare TwinRoute settings only. They do not establish long-context performance or a change in decode speed.
+Both modes returned identical text for all three prompts. These short tests compare ANcore settings only. They do not establish long-context performance or a change in decode speed.
 
 ## GPU non-expert graph (first working version)
 
@@ -67,7 +67,7 @@ Uncensored AD-IQ4_XS, two interleaved runs per mode:
 
 Both CUDA runs produced the same coherent opening as the CPU output and stayed on the Rayleigh-scattering topic. ROCm was also coherent but diverged in wording after the opening sentence; these are greedy outputs from different floating-point kernels, not bitwise parity checks. Short deterministic checks such as `17 + 25 = ?` produced `42`.
 
-Scheduler diagnostics (`GGML_SCHED_DEBUG=2`) for the CUDA0 graph showed 2,073 non-expert nodes on CUDA0 and only the 40 TwinRoute `MAP_CUSTOM` expert callbacks on CPU. The CUDA0 set included 10 `FLASH_ATTN`, 10 `TOP_K`, 10 `TOP_K_MASK`, 29 GDN recurrent-attention paths and the output head. ROCm0 showed the same split.
+Scheduler diagnostics (`GGML_SCHED_DEBUG=2`) for the CUDA0 graph showed 2,073 non-expert nodes on CUDA0 and only the 40 ANcore `MAP_CUSTOM` expert callbacks on CPU. The CUDA0 set included 10 `FLASH_ATTN`, 10 `TOP_K`, 10 `TOP_K_MASK`, 29 GDN recurrent-attention paths and the output head. ROCm0 showed the same split.
 
 Additional checks:
 

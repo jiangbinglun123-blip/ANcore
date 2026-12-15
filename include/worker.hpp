@@ -4,7 +4,7 @@
 #include <mutex>
 #include <thread>
 
-namespace twinroute {
+namespace ancore {
 // One persistent submission thread. The wrapped queue must support use on
 // this thread. Only one caller may submit, and must finish before reuse.
 template<class Q>

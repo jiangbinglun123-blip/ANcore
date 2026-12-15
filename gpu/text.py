@@ -1,4 +1,4 @@
-"""Experimental Qwen4 text generation with TwinRoute experts and a GPU non-expert graph."""
+"""Experimental Qwen4 text generation with ANcore experts and a GPU non-expert graph."""
 import argparse
 import codecs
 import os
@@ -78,7 +78,7 @@ def main():
         env["TR_GRAPH_DEVICE"]=graph_device
     else:
         env.pop("TR_GRAPH_DEVICE",None)
-    print("Loading Qwen4 + TwinRoute...",file=sys.stderr,flush=True)
+    print("Loading Qwen4 + ANcore...",file=sys.stderr,flush=True)
     header=metadata(args.shard,args.cut,args.n)
     with subprocess.Popen([str(exe),str(args.shard.resolve())],cwd=exe.parent,
                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,env=env) as proc:
@@ -87,7 +87,7 @@ def main():
         if proc.stdout.read(4) != bytes(4):
             raise RuntimeError(f"startup failed ({proc.wait()})")
         graph_label={"CUDA0":"llama.cpp CUDA0","ROCm0":"llama.cpp ROCm0","":"llama.cpp CPU"}[graph_device]
-        print(f"Ready. TwinRoute CUDA + HIP experts | {graph_label} graph | 2048 tokens",file=sys.stderr)
+        print(f"Ready. ANcore CUDA + HIP experts | {graph_label} graph | 2048 tokens",file=sys.stderr)
         if args.prompt:
             for question in args.prompt:
                 request(proc,question,args.prefill_tile)

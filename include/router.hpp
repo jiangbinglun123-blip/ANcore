@@ -6,7 +6,7 @@
 #include <immintrin.h>
 #endif
 
-namespace twinroute {
+namespace ancore {
 inline double router_dot(const float* a, const float* b, int width, bool vectorize) {
     double sum=0;
     int j=0;

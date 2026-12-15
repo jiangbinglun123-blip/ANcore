@@ -2,7 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace twinroute {
+namespace ancore {
 // Zero-initialized, single producer. One slot per destination queue.
 // Ops must keep host memory alive until wait() and never throw after enqueue.
 struct Slot {
