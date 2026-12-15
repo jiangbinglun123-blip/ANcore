@@ -1,0 +1,7 @@
+build*/
+*.log
+*.dll
+*.exe
+*.gguf
+.env*
+__pycache__/

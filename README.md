@@ -1,0 +1,50 @@
+# TwinRoute
+
+**One model, two GPU vendors.** An experimental C++ project for running local mixture-of-experts models across NVIDIA and AMD consumer cards. We welcome contributors with or without a GPU.
+
+**一台电脑，两家显卡，一个模型。** 我们想让一张 NVIDIA 和一张 AMD 显卡分担同一个模型的推理工作。第一台测试机是 Windows 11 上的 RTX 4070 SUPER 12 GB 和 RX 7900 XT 20 GB。我们关心桌面 Agent 每一步要等多久，也关心输出是否正确。
+
+## What works today
+
+- [Transfer slot](include/slot.hpp) orders a host-staged transfer and fences reuse. The [llama.cpp adapter](adapters/b13043.patch) supplies allocation, streams and events. The source still synchronizes before upload. This path does not implement peer-to-peer DMA.
+- [MoE reference](include/moe.hpp) groups one token’s selected experts by device and combines output rows in router order. The CPU callback runs sequentially. The GPU adapter does not yet use this router.
+- The core builds without llama.cpp or GPU drivers. **Full model inference still requires llama.cpp.** No standalone model loader, GPU expert parallelism or inference server is included.
+
+## Try it without GPUs
+
+Use CMake 3.16+ and a C++14 compiler. Run from the project root.
+
+~~~sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+cd build
+ctest -C Release --output-on-failure
+~~~
+
+The tests check buffer reuse, allocation failure, invalid inputs, and 1,000 deterministic trials of 8 routed experts out of 256. The numerical reference uses synthetic output rows.
+
+## Try the experimental adapter
+
+Use a separate, clean [llama.cpp b13043](https://github.com/ggml-org/llama.cpp/tree/b13043) checkout, Git and Python 3.9+. Run from the TwinRoute root. The script checks the backend file hash, adds a header and applies a patch in that checkout.
+
+~~~sh
+python adapters/apply.py ../llama.cpp
+cmake -S ../llama.cpp -B build-adapter -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF -DGGML_NATIVE=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-adapter --config Release --target ggml-base
+~~~
+
+This builds only the scheduler library. Use an isolated copy of a working b13043 dynamic-backend runtime with matching CUDA and HIP plugins. Replace only its ggml-base library. Verify both devices with llama-server --list-devices. Set GGML_HYBRID_STAGE=1 in that process environment before launch. Unset it for the baseline. Look for hybrid-stage in the logs during a split model run. GPU memory is still separate. Each destination can allocate a 4 MiB host buffer. Large transfers fall back to the original scheduler.
+
+## Evidence and roadmap
+
+[Measurements and limitations](docs/experiments.md) · [Contribute / 参与开发](CONTRIBUTING.md)
+
+1. Measure the extracted adapter on mixed GPUs and check output parity with staging disabled.
+2. Run one expert layer on two independent device queues. Compare against the CPU reference, including skewed routing and idle devices.
+3. Own the model reader, quantized kernels, attention, cache and token loop in small independently tested steps. The exit test is generating from a public model with no llama.cpp or ggml library linked.
+
+目前是早期实验版。核心可独立测试，完整推理仍依赖 llama.cpp。欢迎从复测、路由测试和单层算子开始。请把能复现的失败也记录下来，让下一位接手的人知道哪里走不通。
+
+## License
+
+MIT. The adapter includes context from llama.cpp. See [LICENSE](LICENSE) for attribution.
