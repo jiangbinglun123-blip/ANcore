@@ -4,10 +4,16 @@
 
 **一台电脑，两家显卡，一个模型。** 我们想让一张 NVIDIA 和一张 AMD 显卡分担同一个模型的推理工作。第一台测试机是 Windows 11 上的 RTX 4070 SUPER 12 GB 和 RX 7900 XT 20 GB。我们关心桌面 Agent 每一步要等多久，也关心输出是否正确。
 
+## Generate text / 文本生成
+
+[Windows CLI setup](docs/text.md) · Qwen4-35B-A3B · CUDA + HIP · 2048 tokens
+
+现在可以生成文本。TwinRoute 执行 40 层专家计算，独立编译的 llama.cpp CPU 后端负责其余计算。支持单轮中文问答，尚未接入视觉、桌面端或 HTTP 服务。
+
 ## What works today
 
 - [Transfer slot](include/slot.hpp) orders a host-staged transfer and fences reuse. The [llama.cpp adapter](adapters/b13043.patch) supplies allocation, streams and events. The source still synchronizes before upload. This path does not implement peer-to-peer DMA.
-- [MoE reference](include/moe.hpp) groups one token’s selected experts by device and combines output rows in router order. The CPU callback runs sequentially. The model adapter does not yet use this router.
+- [MoE reference](include/moe.hpp) groups one token’s selected experts by device and combines output rows in router order. The CPU callback runs sequentially. The text bridge uses the two-queue dispatcher and a separate native top-8 router.
 - [Dual-GPU experiment](gpu/README.md) runs synthetic FP32 or [real quantized Qwen4 experts](gpu/README.md#real-qwen4-expert-weights) on CUDA and HIP in one process. A persistent submission thread can drive one queue while the caller drives the other. The CPU merges results in router order.
 - The core builds without llama.cpp or GPU drivers. **Full model inference still requires llama.cpp.** The [multi-layer benchmark](gpu/README.md#multi-layer-expert-residency) can hold all 40 backbone expert banks on two GPUs and test them independently. There is no standalone full-model loader or inference server.
 

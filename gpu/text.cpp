@@ -1,0 +1,130 @@
+#include "banks.hpp"
+#include "llama.h"
+#include <string>
+#include <codecvt>
+#include <locale>
+#include <exception>
+
+extern "C" __declspec(dllimport) void tr_bind_ffn(void (*)(int,const float*,float*));
+static Banks* active=nullptr;
+static std::array<unsigned,40> visits{};
+static std::exception_ptr failure;
+
+static void run_ffn(int layer,const float* x,float* y) noexcept {
+    try {
+        if (!failure) {
+            auto out=active->apply(layer,x);
+            for (float v:out) if (!std::isfinite(v)) throw std::runtime_error("nonfinite expert output");
+            std::copy(out.begin(),out.end(),y);
+            ++visits.at(layer);
+            return;
+        }
+    } catch (...) { failure=std::current_exception(); }
+    std::fill_n(y,D,0.f);
+}
+
+static void frame(const char* text,unsigned len) {
+    std::fwrite(&len,4,1,stdout);
+    if (len) std::fwrite(text,1,len,stdout);
+    std::fflush(stdout);
+}
+
+static void generate(llama_model* model, const std::string& prompt, int limit) {
+    const auto* vocab=llama_model_get_vocab(model);
+    std::vector<llama_token> tokens(2048);
+    int n=llama_tokenize(vocab,prompt.data(),int(prompt.size()),tokens.data(),int(tokens.size()),true,true);
+    if (n<=0 || n+limit>2048) throw std::runtime_error("prompt and generation exceed 2048 tokens");
+    auto params=llama_context_default_params();
+    params.n_ctx=2048;
+    params.n_batch=256;
+    params.n_ubatch=128;
+    params.n_threads=params.n_threads_batch=8;
+    auto ctx=std::unique_ptr<llama_context,decltype(&llama_free)>(llama_init_from_model(model,params),llama_free);
+    if (!ctx) throw std::runtime_error("context creation failed");
+    auto batch=std::unique_ptr<llama_batch_ext,decltype(&llama_batch_ext_free)>(llama_batch_ext_init(ctx.get()),llama_batch_ext_free);
+    auto sampler=std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)>(llama_sampler_init_greedy(),llama_sampler_free);
+    if (!batch || !sampler) throw std::runtime_error("sampler or batch creation failed");
+    int pos=0, emitted=0, steps=0;
+    llama_token next=0;
+    unsigned calls=0;
+    auto start=Clock::now();
+    auto first=start;
+    while (emitted<limit) {
+        llama_batch_ext_clear(batch.get());
+        int size=pos<n ? std::min(128,n-pos) : 1;
+        for (int j=0;j<size;++j) {
+            int idx=llama_batch_ext_add_token(batch.get(),0,pos<n ? tokens[pos+j] : next);
+            if (idx<0) throw std::runtime_error("batch insertion failed");
+            const llama_pos location=pos+j;
+            if (!llama_batch_ext_set_pos(batch.get(),idx,&location)) throw std::runtime_error("position failed");
+        }
+        llama_batch_ext_set_output_logits(batch.get(),size-1,true);
+        visits.fill(0);
+        if (llama_process(ctx.get(),LLAMA_PROCESS_TYPE_DECODE,batch.get()))
+            throw std::runtime_error("decode failed");
+        llama_synchronize(ctx.get());
+        if (failure) std::rethrow_exception(failure);
+        for (auto count:visits) {
+            if (!count || (size==1 && count!=1)) throw std::runtime_error("missing or repeated TwinRoute layer");
+            calls+=count;
+        }
+        ++steps;
+        pos+=size;
+        if (pos<n) continue;
+        next=llama_sampler_sample(sampler.get(),ctx.get(),-1);
+        if (llama_vocab_is_eog(vocab,next)) break;
+        char piece[4096];
+        int len=llama_token_to_piece(vocab,next,piece,sizeof(piece),0,false);
+        if (len<0) throw std::runtime_error("invalid piece");
+        if (len) frame(piece,unsigned(len));
+        if (!emitted) first=Clock::now();
+        ++emitted;
+    }
+    const auto end=Clock::now();
+    std::fprintf(stderr,"TwinRoute prompt=%d generated=%d steps=%d layers=40/40 expert_calls=%u first=%.2fs elapsed=%.2fs\n",
+        n,emitted,steps,calls,std::chrono::duration<double>(first-start).count(),
+        std::chrono::duration<double>(end-start).count());
+    if (!emitted) throw std::runtime_error("empty generation");
+}
+
+int wmain(int argc,wchar_t** argv) try {
+    if (argc!=2) throw std::runtime_error("use gpu/text.py");
+    _setmode(_fileno(stdin),_O_BINARY);
+    _setmode(_fileno(stdout),_O_BINARY);
+    char magic[4];
+    read_exact(stdin,magic,4);
+    unsigned cut=get<unsigned>(),limit=get<unsigned>();
+    if (std::memcmp(magic,"TR04",4) || limit<1 || limit>512) throw std::runtime_error("bad request");
+    Banks banks(argv[1],40,0,cut);
+    active=&banks;
+    tr_bind_ffn(run_ffn);
+    llama_log_set([](ggml_log_level level,const char* text,void*) {
+        if (std::strstr(text,"unused tensor blk.40.")) return;
+        if (level==GGML_LOG_LEVEL_ERROR || level==GGML_LOG_LEVEL_WARN) std::fputs(text,stderr);
+    },nullptr);
+    ggml_backend_load_all_from_path(".");
+    llama_backend_init();
+    auto mp=llama_model_default_params();
+    mp.n_gpu_layers=0;
+    mp.use_extra_bufts=false;
+    mp.load_mode=LLAMA_LOAD_MODE_MMAP;
+    const auto path=std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>>{}.to_bytes(argv[1]);
+    auto model=std::unique_ptr<llama_model,decltype(&llama_model_free)>(llama_model_load_from_file(path.c_str(),mp),llama_model_free);
+    if (!model) throw std::runtime_error("model load failed");
+    frame(nullptr,0);
+    for (;;) {
+        unsigned bytes=get<unsigned>();
+        if (!bytes) break;
+        if (bytes>65536) throw std::runtime_error("message too large");
+        std::string prompt(bytes,' ');
+        read_exact(stdin,&prompt[0],bytes);
+        generate(model.get(),prompt,int(limit));
+        frame(nullptr,0);
+    }
+    model.reset();
+    llama_backend_free();
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr,"TwinRoute: %s\n",e.what());
+    return 1;
+}
