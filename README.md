@@ -8,7 +8,7 @@
 
 - [Transfer slot](include/slot.hpp) orders a host-staged transfer and fences reuse. The [llama.cpp adapter](adapters/b13043.patch) supplies allocation, streams and events. The source still synchronizes before upload. This path does not implement peer-to-peer DMA.
 - [MoE reference](include/moe.hpp) groups one token’s selected experts by device and combines output rows in router order. The CPU callback runs sequentially. The model adapter does not yet use this router.
-- [Dual-GPU experiment](gpu/README.md) runs synthetic FP32 SwiGLU experts on CUDA and HIP in one process. A persistent submission thread can drive one queue while the caller drives the other. The CPU merges results in router order.
+- [Dual-GPU experiment](gpu/README.md) runs synthetic FP32 or [real quantized Qwen4 experts](gpu/README.md#real-qwen4-expert-weights) on CUDA and HIP in one process. A persistent submission thread can drive one queue while the caller drives the other. The CPU merges results in router order.
 - The core builds without llama.cpp or GPU drivers. **Full model inference still requires llama.cpp.** The dual-GPU demo is a single-layer microbenchmark. There is no standalone full-model loader or inference server.
 
 ## Try it without GPUs
@@ -41,10 +41,10 @@ This builds only the scheduler library. Use an isolated copy of a working b13043
 [Measurements and limitations](docs/experiments.md) · [Contribute / 参与开发](CONTRIBUTING.md)
 
 1. Measure the extracted adapter on mixed GPUs and check output parity with staging disabled.
-2. Extend the two-queue FP32 experiment to batched tokens and quantized weights. Check accuracy and tail latency with realistic routing.
+2. Test persistent expert placement, batched tokens and changing routes. Account for routing and transfers before comparing end-to-end latency.
 3. Own the model reader, quantized kernels, attention, cache and token loop in small independently tested steps. The exit test is generating from a public model with no llama.cpp or ggml library linked.
 
-目前是早期实验版。核心和 [CUDA + HIP 双卡专家实验](gpu/README.md) 可独立运行，完整模型推理仍依赖 llama.cpp。欢迎从复测、路由测试和单层算子开始。请把能复现的失败也记录下来，让下一位接手的人知道哪里走不通。
+目前是早期实验版。[双卡专家实验](gpu/README.md) 可以独立读取 Qwen4 GGUF 里的量化专家，逐层检查计算结果。完整模型推理仍依赖 llama.cpp。欢迎从复测、路由测试和单层算子开始。请把能复现的失败也记录下来，让下一位接手的人知道哪里走不通。
 
 ## License
 

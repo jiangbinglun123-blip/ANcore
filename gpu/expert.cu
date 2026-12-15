@@ -11,6 +11,9 @@
 #define FACTORY nvidia
 #endif
 
+#ifdef TR_REAL
+#include "quant.cuh"
+#endif
 namespace trgpu {
 namespace {
 struct State {
@@ -31,11 +34,22 @@ __device__ float reduce_block(float v, float* partial) {
 }
 __global__ void gate_up(const float* w, const float* x, const int* ids, float* h) {
     const int i = blockIdx.x, e = blockIdx.y;
+#ifdef TR_REAL
+    const auto slot = reinterpret_cast<const Byte*>(w + ids[e]*W);
+    const int mode = slot[0];
+    const int step = (D*H/256)*(mode==0 ? 136 : mode==1 ? 176 : 272);
+#else
     const float* row = w + ids[e]*W + i*D;
+#endif
     float g = 0, u = 0;
     for (int j = threadIdx.x; j < D; j += 128) {
+#ifdef TR_REAL
+        g += unpack(slot+4,i*D+j,mode,false)*x[j];
+        u += unpack(slot+4+step,i*D+j,mode,false)*x[j];
+#else
         g += row[j]*x[j];
         u += row[H*D+j]*x[j];
+#endif
     }
     __shared__ float a[128], b[128];
     g = reduce_block(g,a);
@@ -44,9 +58,21 @@ __global__ void gate_up(const float* w, const float* x, const int* ids, float* h
 }
 __global__ void down(const float* w, const float* h, const int* ids, float* y) {
     const int i = blockIdx.x, e = blockIdx.y;
+#ifdef TR_REAL
+    const auto slot = reinterpret_cast<const Byte*>(w + ids[e]*W);
+    const int mode = slot[0];
+    const int step = (D*H/256)*(mode==0 ? 136 : mode==1 ? 176 : 272);
+#else
     const float* row = w + ids[e]*W + 2*H*D + i*H;
+#endif
     float v = 0;
-    for (int j = threadIdx.x; j < H; j += 128) v += row[j]*h[e*H+j];
+    for (int j = threadIdx.x; j < H; j += 128) {
+#ifdef TR_REAL
+        v += unpack(slot+4+2*step,i*H+j,mode,true)*h[e*H+j];
+#else
+        v += row[j]*h[e*H+j];
+#endif
+    }
     __shared__ float a[128];
     v = reduce_block(v,a);
     if (!threadIdx.x) y[e*D+i] = v;

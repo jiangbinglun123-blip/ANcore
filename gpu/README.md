@@ -36,4 +36,32 @@ Windows 11, RTX 4070 SUPER and RX 7900 XT, CUDA 12.4 and ROCm 10.2. Maximum abso
 | 3 | 1138 / 2544 | 1116 / 3126 | 1131 / 3166 |
 | 4 | 1132 / 6350 | 1224 / 5982 | 858 / 5989 |
 
-Worker p50 improved in these runs. Its p95 increased in two runs. Keep all three modes for replication. Quantized model weights, multi-token workloads and end-to-end integration remain open.
+Worker p50 improved in these runs. Its p95 increased in two runs. Keep all three modes for replication. See below for the separate quantized experiment. Multi-token workloads and end-to-end integration remain open.
+
+## Real Qwen4 expert weights
+
+From the same developer prompt and SDK setup, run the following from the repository root. The Python reader was tested with gguf 0.19.0 and NumPy 2.3.4. Pass a local first shard containing the expert matrices. No weights are shipped. The original FP32 build remains available via gpu\build.bat without arguments.
+
+~~~bat
+gpu\build.bat real
+python gpu\gguf_check.py "path\to\first-shard.gguf" --layers 0 3
+python gpu\gguf_check.py "path\to\first-shard.gguf" --all > build-gpu\real.log
+python gpu\summarize.py build-gpu\real.log
+~~~
+
+The reader opens the shard read-only. For each layer it uses the same deterministic synthetic 2048-element input (change with --seed), the real router matrix, top-8 normalized softmax and a separate sigmoid gate for the shared expert. It streams nine packed expert slices and independent CPU reference outputs over stdin. Only the reference calculation materializes dense weights on CPU. CUDA receives the first four ranked experts, HIP the next four plus the shared expert. This assignment is for testing, and does not simulate permanent placement of all experts.
+
+GPU kernels decode IQ4_XS gate/up with Q4_K down, all-Q5_K, or all-Q8_0 directly during dot products. Expert slots are padded to the maximum Q8_0 size. Input and accumulation use FP32. The test checks every element of nine individual rows and the weighted output against NumPy with FP64 accumulation and FP32 reference storage. Per-element tolerance is 2e-5 + 2e-4 times the reference magnitude.
+
+For each layer, 60 warmup calls precede 100 measurements per mode. The timer covers dispatch through host reduction. It excludes GGUF access, CPU routing, reference calculation, allocation and initial weight transfer. The summary reports medians of the per-layer percentiles. Each layer is an independent experiment. There is no attention, residual path, PLE, MTP, vision, LoRA or text generation. This test does not measure a complete model or establish parity with a particular inference server.
+
+### Local reproduction, RTX 4070 SUPER + RX 7900 XT
+
+Independent per-layer checks on Windows 11, CUDA 12.4 and ROCm 10.2, seed 42. Times below are medians across 40 per-layer p50 timings in microseconds. The last column is the median of 40 paired percentage reductions, not a ratio of aggregate timings.
+
+| First shard | Serial | Overlap | Worker | Worker reduction |
+|---|---:|---:|---:|---:|
+| AtomicChat AD-IQ4_XS | 696.30 | 405.80 | 386.50 | 44.77% |
+| UD-IQ4_XS | 694.00 | 403.60 | 374.05 | 45.05% |
+
+Both runs checked 8 selected experts out of 256 and a shared expert per layer. Worker p50 was lower than serial on all 40 layers of each model in these runs. Maximum absolute merged error was 2.861e-6 (AD) and 1.907e-6 (UD). The largest individual error was 1.526e-5. Clock states and background activity were uncontrolled. These numbers compare schedules inside TwinRoute only.
