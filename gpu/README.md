@@ -51,7 +51,7 @@ python gpu\summarize.py build-gpu\real.log
 
 The reader opens the shard read-only. For each layer it uses the same deterministic synthetic 2048-element input (change with --seed), the real router matrix, top-8 normalized softmax and a separate sigmoid gate for the shared expert. It streams nine packed expert slices and independent CPU reference outputs over stdin. Only the reference calculation materializes dense weights on CPU. CUDA receives the first four ranked experts, HIP the next four plus the shared expert. This assignment is for testing, and does not simulate permanent placement of all experts.
 
-GPU kernels decode IQ4_XS gate/up with Q4_K down, all-Q5_K, or all-Q8_0 directly during dot products. Expert slots are padded to the maximum Q8_0 size. Input and accumulation use FP32. The test checks every element of nine individual rows and the weighted output against NumPy with FP64 accumulation and FP32 reference storage. Per-element tolerance is 2e-5 + 2e-4 times the reference magnitude.
+GPU kernels decode IQ4_XS gate/up with Q4_K down, all-Q5_K, or all-Q8_0 directly during dot products. Expert slots are packed consecutively with a 32-bit mode tag per slot. The host resolves slot IDs to offsets before submitting a batch. Input and accumulation use FP32. The test checks every element of nine individual rows and the weighted output against NumPy with FP64 accumulation and FP32 reference storage. Per-element tolerance is 2e-5 + 2e-4 times the reference magnitude.
 
 For each layer, 60 warmup calls precede 100 measurements per mode. The timer covers dispatch through host reduction. It excludes GGUF access, CPU routing, reference calculation, allocation and initial weight transfer. The summary reports medians of the per-layer percentiles. Each layer is an independent experiment. There is no attention, residual path, PLE, MTP, vision, LoRA or text generation. This test does not measure a complete model or establish parity with a particular inference server.
 
@@ -65,3 +65,36 @@ Independent per-layer checks on Windows 11, CUDA 12.4 and ROCm 10.2, seed 42. Ti
 | UD-IQ4_XS | 694.00 | 403.60 | 374.05 | 45.05% |
 
 Both runs checked 8 selected experts out of 256 and a shared expert per layer. Worker p50 was lower than serial on all 40 layers of each model in these runs. Maximum absolute merged error was 2.861e-6 (AD) and 1.907e-6 (UD). The largest individual error was 1.526e-5. Clock states and background activity were uncontrolled. These numbers compare schedules inside TwinRoute only.
+
+## Resident routing
+
+Run from the project root with the build environment above. The AVX2 flag targets machines that support it. Omit the flag for a portable scalar build. The default build never probes CPU features at runtime.
+
+~~~bat
+set TR_CPU_FLAGS=/arch:AVX2
+gpu\build.bat real
+python gpu\resident.py "path\to\first-shard.gguf" --layer 3 --tokens 64
+~~~
+
+Each trial loads **one layer**. All 256 routed experts are divided by global expert ID at the indicated cut. IDs below the cut go to CUDA. Both GPUs hold a copy of the shared expert. The layer uploads once per placement. Subsequent requests send a hidden state and offsets for active experts, then read back rows for weighted reduction on CPU. The mapping allows all eight routed experts and the shared branch to execute on one GPU.
+
+Inputs are independent synthetic hidden states, not text. The Python side reads the original quantized matrices and computes independent NumPy references. C++ verifies every top-8 ID and compares scalar and vectorized router weights. Both use double-precision accumulation. The standalone routing test alternates evaluation order. The GPU test alternates forward and reverse mode order with two warmup and eight measured passes through the input set. Every result is checked against the reference. Times exclude model loading and reference computation.
+
+| Mode | Timed work |
+|---|---|
+| serial | Precomputed picks, sequential queues, shared expert on HIP |
+| fixed | Precomputed picks, concurrent queues, shared expert on HIP |
+| adaptive | Precomputed picks, concurrent queues, shared expert goes to CUDA when it has fewer than four active routed experts |
+| route+fixed | Recompute scores, top-8 softmax and shared gate on CPU, then execute fixed mode |
+
+### Example measurements
+
+Ryzen 5950X, RTX 4070 SUPER, RX 7900 XT, Windows 11. AtomicChat AD-IQ4_XS layer 3, 64 inputs, seed 42, 186 distinct routed experts. Scalar vs AVX2 standalone router p50 was 401.9 vs 52.9 microseconds. Maximum absolute output error was 8.345e-7. Times below are p50 / p95 in microseconds, with 512 samples per mode per placement.
+
+| CUDA / HIP expert count | Weight MiB CUDA / HIP | Serial | Fixed | Adaptive | Route+fixed |
+|---|---|---|---|---|---|
+| 77 / 179 | 128.3 / 294.1 | 494 / 590 | 386 / 474 | 381 / 464 | 469 / 567 |
+| 102 / 154 | 168.9 / 253.4 | 486 / 586 | 377 / 460 | 369 / 456 | 454 / 560 |
+| 128 / 128 | 211.2 / 211.2 | 479 / 572 | 354 / 452 | 348 / 432 | 432 / 550 |
+
+The shared placement heuristic was slower than fixed placement in earlier runs. Its benefit is uncertain. Cuts were tested in ascending order and device clocks were uncontrolled. These counts do not correspond to a whole-model layer split. The test covers neither a complete transformer block nor text generation.

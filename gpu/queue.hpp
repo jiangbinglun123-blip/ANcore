@@ -10,16 +10,22 @@ struct Queue {
     const float* x;
     const std::vector<Job>* pending = nullptr;
     float* rows = nullptr;
-    float tmp[K*D];
-    Queue(Device a, const float* w, const float* input, int count=K):api(a),state(a.create(w,count)),x(input) {
+    const int* mapping;
+    float tmp[Batch*D];
+    Queue(Device a, const float* w, const float* input, int count=K, int words=0, const int* local=nullptr)
+        :api(a),state(a.create(w,count,words ? words : count*W)),x(input),mapping(local) {
         if (!state) throw std::runtime_error("GPU initialization failed");
     }
     Queue(const Queue&) = delete;
     ~Queue() { api.destroy(state); }
     bool submit(const std::vector<Job>& jobs, float* output, std::size_t width) noexcept {
-        if (pending || jobs.size()>K || width!=D) return false;
-        int ids[K];
-        for (size_t j=0;j<jobs.size();++j) ids[j]=int(jobs[j].expert%K);
+        if (pending || jobs.size()>Batch || width!=D) return false;
+        int ids[Batch];
+        for (size_t j=0;j<jobs.size();++j) {
+            unsigned id=jobs[j].expert;
+            if (mapping && id>=MaxSlots) return false;
+            ids[j]=mapping ? mapping[id] : int(id%K);
+        }
         if (!api.submit(state,x,ids,int(jobs.size()))) return false;
         pending=&jobs;
         rows=output;

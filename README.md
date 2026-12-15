@@ -41,10 +41,10 @@ This builds only the scheduler library. Use an isolated copy of a working b13043
 [Measurements and limitations](docs/experiments.md) · [Contribute / 参与开发](CONTRIBUTING.md)
 
 1. Measure the extracted adapter on mixed GPUs and check output parity with staging disabled.
-2. Test persistent expert placement, batched tokens and changing routes. Account for routing and transfers before comparing end-to-end latency.
+2. Extend [single-layer resident routing](gpu/README.md#resident-routing) to grouped multi-token execution. Measure routing, transfer and compute under realistic load.
 3. Own the model reader, quantized kernels, attention, cache and token loop in small independently tested steps. The exit test is generating from a public model with no llama.cpp or ggml library linked.
 
-目前是早期实验版。[双卡专家实验](gpu/README.md) 可以独立读取 Qwen4 GGUF 里的量化专家，逐层检查计算结果。完整模型推理仍依赖 llama.cpp。欢迎从复测、路由测试和单层算子开始。请把能复现的失败也记录下来，让下一位接手的人知道哪里走不通。
+目前是早期实验版。[双卡专家实验](gpu/README.md) 可以独立读取 Qwen4 GGUF 里的量化专家，逐层检查计算结果。现已支持单层 256 个专家常驻双卡和 AVX2 路由。完整模型推理仍依赖 llama.cpp。欢迎从复测、路由测试和单层算子开始。请把能复现的失败也记录下来，让下一位接手的人知道哪里走不通。
 
 ## License
 

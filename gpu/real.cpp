@@ -24,29 +24,37 @@ static double compare(const float* actual, const float* ref) {
     }
     return worst;
 }
+#include <cstring>
+#include "resident.inc"
+
 static void run_layer() {
     char magic[4];
     read_bytes(magic,4);
+    if (std::string(magic,4)=="TR02") return run_resident();
     if (std::string(magic,4)!="TR01") throw std::runtime_error("invalid fixture");
-    std::vector<float> x(D), factors(9), weights(9*W), ref(10*D);
+    std::vector<float> x(D), factors(9), weights, ref(10*D);
     read_bytes(x.data(),D*4);
     read_bytes(factors.data(),9*4);
     read_bytes(ref.data(),ref.size()*4);
     std::vector<unsigned> owners(2*K);
     std::vector<Pick> picks;
+    int split=0;
     for (int i=0;i<9;++i) {
+        if (i==4) split=int(weights.size());
         unsigned mode;
         read_bytes(&mode,4);
         if (mode>2) throw std::runtime_error("bad quantization mode");
-        auto slot=reinterpret_cast<unsigned char*>(weights.data()+i*W);
+        const auto start=weights.size();
+        weights.resize(start+packed_words(mode));
+        auto slot=reinterpret_cast<unsigned char*>(weights.data()+start);
         slot[0]=static_cast<unsigned char>(mode);
         read_bytes(slot+4,(D*H/256)*(mode==0 ? 416 : mode==1 ? 528 : 816));
         unsigned id=i<4 ? i : K+i-4;
         owners[id]=id/K;
         picks.push_back({id,factors[i]});
     }
-    Queue nv(nvidia(),weights.data(),x.data(),4);
-    Queue hip(amd(),weights.data()+4*W,x.data(),5);
+    Queue nv(nvidia(),weights.data(),x.data(),4,split);
+    Queue hip(amd(),weights.data()+split,x.data(),5,int(weights.size())-split);
     Worker<Queue> worker(nv);
     double individual=0, merged=0;
     for (int i=0;i<9;++i) {
